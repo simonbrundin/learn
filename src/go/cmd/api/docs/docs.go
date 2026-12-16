@@ -649,6 +649,44 @@ const docTemplate = `{
                     }
                 }
             }
+        },
+        "/sync": {
+            "get": {
+                "description": "Resultatet av den senaste synken",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "books"
+                ],
+                "summary": "Läge för boksynken",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.SyncStatus"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "Hämtar nya e-puber från books.simonbrundin.com i bakgrunden",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "books"
+                ],
+                "summary": "Synka böcker från Calibre-Web",
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/api.SyncStatus"
+                        }
+                    }
+                }
+            }
         }
     },
     "definitions": {
@@ -730,6 +768,9 @@ const docTemplate = `{
                 },
                 "index": {
                     "type": "integer"
+                },
+                "summary": {
+                    "type": "string"
                 },
                 "title": {
                     "type": "string"
@@ -889,6 +930,65 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/api.RelatedConcept"
                     }
+                }
+            }
+        },
+        "api.SyncStatus": {
+            "type": "object",
+            "properties": {
+                "current": {
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "failed": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "finished_at": {
+                    "type": "string"
+                },
+                "imported": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "processed": {
+                    "type": "integer"
+                },
+                "reextracted": {
+                    "type": "integer"
+                },
+                "running": {
+                    "type": "boolean"
+                },
+                "skipped": {
+                    "type": "integer"
+                },
+                "started_at": {
+                    "type": "string"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "too_large": {
+                    "type": "integer"
+                },
+                "total": {
+                    "type": "integer"
+                },
+                "updated": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "waiting": {
+                    "type": "integer"
                 }
             }
         },

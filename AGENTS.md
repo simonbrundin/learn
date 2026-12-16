@@ -682,8 +682,12 @@ definitionslikhet (Jaccard över innehållsord), negationer ("inte", "never",
 Kvaliteten på koncepten styr analysens kvalitet. Extraktorn i
 `internal/knowledge` filtrerar bort generiska termer (se
 `text.GenericWords`), kod som definitioner (`text.looksLikeProse`) och ord
-som bara förekommer med versal i början av en mening. Ändra inte listorna
-utan att köra `go test ./...` – de är del av analysens signal.
+som bara förekommer med versal i början av en mening. Enskilda ord utan
+definition visas inte som koncept, och personnamn/diagrametiketter
+filtreras bort. Kapitelsammanfattningar kommer från `text.ChapterSummary`.
+Vid varje synk byggs koncepten om från sparade kapitel
+(`learn.ReextractAll`). Ändra inte listorna utan att köra `go test ./...`
+– de är del av analysens signal.
 
 ### Nuxt-SPA:t
 

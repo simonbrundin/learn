@@ -134,6 +134,43 @@ Böcker som redan importerats hoppas över. En bok importeras om när filen
 ändras, och en bok som inte gick att importera prövas inte igen förrän
 filen ändras.
 
+### Hämta från books.simonbrundin.com
+
+Samma synk finns i webbgränssnittet: knappen **Hämta från
+books.simonbrundin.com** i boklistan hämtar alla e-puber från
+Calibre-Web-biblioteket över OPDS. Böcker som redan finns i
+kunskapsbasen hoppas över, oavsett om de kom från Calibre på disk eller
+från webben.
+
+```bash
+# Starta synken (körs i bakgrunden)
+curl -X POST localhost:8080/sync
+
+# Följ läget
+curl localhost:8080/sync
+```
+
+Inloggningen hämtas från `LEARN_CALIBRE_WEB_USER` och
+`LEARN_CALIBRE_WEB_PASSWORD`. Saknas de läses 1Password-posten `Calibre`
+via `op`, så på arbetsmaskinen behövs ingen extra konfiguration.
+Hämtade filer sparas i `~/.learn/calibre-web` (override med
+`LEARN_BOOK_CACHE`) och adressen kan ändras med `LEARN_CALIBRE_WEB_URL`.
+
+I dev-klustret kommer uppgifterna från secretet `calibre-web-credentials`,
+som skapas eller uppdateras med:
+
+```bash
+./scripts/sync-calibre-web-secret.sh
+```
+
+Kör om scriptet när lösenordet ändrats. Secretet är valfritt i
+deploymenten, så API:t startar även utan det – men då svarar synken med
+ett tydligt fel.
+
+Dev-deploymenten sätter också `DATABASE_URL` mot CNPG-databasen (se
+`environments/dev/kustomization.yaml`), så importerade böcker överlever
+att podden startas om.
+
 ### Automatisering med systemd
 
 Enheter ligger i `src/go/systemd/`:
@@ -189,6 +226,8 @@ Interaktiv OpenAPI-dokumentation finns på `http://localhost:8080/docs/`.
 | Endpoint | Beskrivning |
 | --- | --- |
 | `POST /books/import` | Importera en e-pub från serverns filsystem |
+| `POST /sync` | Hämta nya e-puber från books.simonbrundin.com (bakgrund) |
+| `GET /sync` | Läge och resultat för senaste synken |
 | `GET /books` | Lista böcker |
 | `GET /books/{id}` | Bok med kapitel och antal koncept/relationer/frågor |
 | `GET /books/{id}/concepts?q=&limit=` | Koncept, filtrerbart |

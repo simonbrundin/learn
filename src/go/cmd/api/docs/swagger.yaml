@@ -51,6 +51,8 @@ definitions:
         type: integer
       index:
         type: integer
+      summary:
+        type: string
       title:
         type: string
       words:
@@ -153,6 +155,45 @@ definitions:
         items:
           $ref: '#/definitions/api.RelatedConcept'
         type: array
+    type: object
+  api.SyncStatus:
+    properties:
+      current:
+        type: string
+      error:
+        type: string
+      failed:
+        items:
+          type: string
+        type: array
+      finished_at:
+        type: string
+      imported:
+        items:
+          type: string
+        type: array
+      processed:
+        type: integer
+      reextracted:
+        type: integer
+      running:
+        type: boolean
+      skipped:
+        type: integer
+      started_at:
+        type: string
+      summary:
+        type: string
+      too_large:
+        type: integer
+      total:
+        type: integer
+      updated:
+        items:
+          type: string
+        type: array
+      waiting:
+        type: integer
     type: object
   learning.Explanation:
     properties:
@@ -912,4 +953,29 @@ paths:
       summary: Registrera ett svar
       tags:
       - quiz
+  /sync:
+    get:
+      description: Resultatet av den senaste synken
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/api.SyncStatus'
+      summary: Läge för boksynken
+      tags:
+      - books
+    post:
+      description: Hämtar nya e-puber från books.simonbrundin.com i bakgrunden
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/api.SyncStatus'
+      summary: Synka böcker från Calibre-Web
+      tags:
+      - books
 swagger: "2.0"
