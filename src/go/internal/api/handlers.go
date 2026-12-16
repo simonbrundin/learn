@@ -19,22 +19,26 @@ import (
 	"github.com/simon/repo-template/internal/learning"
 	"github.com/simon/repo-template/internal/model"
 	"github.com/simon/repo-template/internal/store"
+	"github.com/simon/repo-template/internal/text"
 )
 
 // Handlers innehåller API:t:s handlare.
 type Handlers struct {
 	repo store.Repository
 	now  func() time.Time
+	sync *syncManager
 }
 
 // New skapar handlare för ett repository.
 func New(repo store.Repository) *Handlers {
-	return &Handlers{repo: repo, now: time.Now}
+	return &Handlers{repo: repo, now: time.Now, sync: newSyncManager()}
 }
 
 // Register lägger upp kunskapsbasens routes på given router.
 func (h *Handlers) Register(r gin.IRouter) {
 	r.POST("/books/import", h.ImportBook)
+	r.POST("/sync", h.StartBookSync)
+	r.GET("/sync", h.BookSyncStatus)
 	r.GET("/books", h.ListBooks)
 	r.GET("/books/:bookId", h.GetBook)
 	r.GET("/books/:bookId/concepts", h.ListConcepts)
@@ -61,10 +65,11 @@ type BookListResponse struct {
 
 // ChapterSummary är en kort beskrivning av ett kapitel.
 type ChapterSummary struct {
-	ID    int64  `json:"id"`
-	Index int    `json:"index"`
-	Title string `json:"title"`
-	Words int    `json:"words"`
+	ID      int64  `json:"id"`
+	Index   int    `json:"index"`
+	Title   string `json:"title"`
+	Words   int    `json:"words"`
+	Summary string `json:"summary"`
 }
 
 // BookDetailResponse svarar på en enskild bok.
@@ -760,11 +765,22 @@ func (h *Handlers) bookDetail(bookID int64) (BookDetailResponse, error) {
 	}
 	summaries := make([]ChapterSummary, 0, len(chapters))
 	for _, chapter := range chapters {
+		if text.IsBackMatter(chapter.Title) {
+			continue
+		}
+		words := len(strings.Fields(chapter.Text))
+		summary := ""
+		// Korta avsnitt (omslag, titelsida, kolofon) får ingen
+		// sammanfattning och kan filtreras bort i gränssnittet.
+		if words >= 200 {
+			summary = text.ChapterSummary(chapter.Text, 2)
+		}
 		summaries = append(summaries, ChapterSummary{
-			ID:    chapter.ID,
-			Index: chapter.Index,
-			Title: chapter.Title,
-			Words: len(strings.Fields(chapter.Text)),
+			ID:      chapter.ID,
+			Index:   chapter.Index,
+			Title:   chapter.Title,
+			Words:   words,
+			Summary: summary,
 		})
 	}
 	concepts, err := h.repo.Concepts(bookID)

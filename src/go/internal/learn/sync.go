@@ -25,6 +25,12 @@ type SyncOptions struct {
 	MaxFileSize int64
 	// DryRun rapporterar vad som skulle importeras utan att skriva.
 	DryRun bool
+	// CacheDir är var webbibliotekets e-puber sparas. Tom betyder
+	// DefaultCacheDir().
+	CacheDir string
+	// OnProgress rapporterar hur många böcker som behandlats. Den
+	// används av API:t för att visa läget under en lång hämtning.
+	OnProgress func(processed, total int, title string)
 }
 
 // SyncResult sammanfattar vad en synk gjorde.
