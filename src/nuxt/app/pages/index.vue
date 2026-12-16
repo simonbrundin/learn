@@ -5,8 +5,14 @@
         <h1>Learn</h1>
         <p class="subtitle">Kunskapsbas från dina e-puber – koncept, grafer och quiz.</p>
       </div>
-      <div class="status" :class="{ error: error }" role="status">
-        {{ error ? 'Fel: ' + error : loading ? 'Laddar…' : 'Ansluten' }}
+      <div class="header-side">
+        <nav class="topnav">
+          <NuxtLink to="/datatrukturer">Data structures</NuxtLink>
+          <NuxtLink to="/health">Health</NuxtLink>
+        </nav>
+        <div class="status" :class="{ error: error }" role="status">
+          {{ error ? 'Fel: ' + error : loading ? 'Laddar…' : 'Ansluten' }}
+        </div>
       </div>
     </header>
 
@@ -43,7 +49,15 @@
         </section>
 
         <section class="card" :style="{ '--i': 0 }">
-          <h2>Böcker</h2>
+          <div class="card-head">
+            <h2>Böcker</h2>
+            <button class="primary sync" :disabled="syncRunning" @click="startSync">
+              {{ syncRunning ? 'Importerar…' : 'Hämta från books.simonbrundin.com' }}
+            </button>
+          </div>
+          <p v-if="syncStatus" class="hint sync-status" :class="{ error: syncStatus.error }">
+            {{ syncRunning ? syncProgress : syncSummary }}
+          </p>
           <ul v-if="books.length" class="books">
             <li v-for="book in books" :key="book.id">
               <button
@@ -63,9 +77,11 @@
 
         <section v-if="selectedBook" class="card" :style="{ '--i': 1 }">
           <h2>Koncept</h2>
-          <p class="hint">{{ concepts.length }} koncept i boken</p>
+          <p class="hint">
+            {{ displayedConcepts.length }} begrepp med förklaring i boken
+          </p>
           <ul class="concepts">
-            <li v-for="concept in concepts" :key="concept.id">
+            <li v-for="concept in displayedConcepts" :key="concept.id">
               <button
                 class="concept"
                 :class="{ active: selectedConcept?.id === concept.id }"
@@ -73,6 +89,7 @@
               >
                 <span class="concept-name">{{ concept.name }}</span>
                 <span class="concept-meta">{{ concept.importance.toFixed(2) }}</span>
+                <span v-if="concept.definition" class="concept-def">{{ concept.definition }}</span>
                 <span class="bar">
                   <i :style="{ width: Math.round(concept.importance * 100) + '%' }" />
                 </span>
@@ -84,6 +101,19 @@
 
       <main class="column">
         <template v-if="selectedBook">
+          <section v-if="chapterSummaries.length" class="card" :style="{ '--i': 0 }">
+            <h2>Bokens kapitel</h2>
+            <ul class="chapters">
+              <li v-for="chapter in chapterSummaries" :key="chapter.id">
+                <div class="chapter-head">
+                  <span class="chapter-title">{{ chapter.title || 'Namnlöst kapitel' }}</span>
+                  <span class="chapter-meta">{{ chapter.words }} ord</span>
+                </div>
+                <p class="chapter-summary">{{ chapter.summary }}</p>
+              </li>
+            </ul>
+          </section>
+
           <section class="card" :style="{ '--i': 1 }">
             <h2>Kunskapsgraf</h2>
             <svg v-if="graph.nodes.length" class="graph" :viewBox="`0 0 ${graphWidth} ${graphHeight}`">
@@ -314,6 +344,14 @@ interface Concept {
   keywords: string[]
 }
 
+interface Chapter {
+  id: number
+  index: number
+  title: string
+  words: number
+  summary: string
+}
+
 interface GraphNode {
   id: number
   name: string
@@ -413,6 +451,20 @@ interface BookInsight {
   cross_links: InsightLink[]
 }
 
+interface SyncStatus {
+  running: boolean
+  summary: string
+  imported: string[]
+  updated: string[]
+  skipped: number
+  failed: string[]
+  error?: string
+  processed: number
+  total: number
+  current: string
+  reextracted: number
+}
+
 interface LibraryInsight {
   books: number
   concepts: number
@@ -435,6 +487,16 @@ const selectedBook = computed(
   () => books.value.find((book) => book.id === selectedBookId.value) ?? null,
 )
 const concepts = ref<Concept[]>([])
+// Konceptlistan visar bara begrepp som boken faktiskt förklarar. Ord
+// utan definition är nyckelord och hör hemma i grafen, inte i listan.
+const describedConcepts = computed(() => concepts.value.filter((concept) => concept.definition))
+const displayedConcepts = computed(() =>
+  describedConcepts.value.length ? describedConcepts.value : concepts.value.slice(0, 12),
+)
+const chapters = ref<Chapter[]>([])
+const chapterSummaries = computed(() =>
+  chapters.value.filter((chapter) => chapter.summary && chapter.words >= 200),
+)
 const graph = ref<{ nodes: GraphNode[]; edges: GraphEdge[] }>({ nodes: [], edges: [] })
 const selectedConcept = ref<Concept | null>(null)
 const explanation = ref<Explanation | null>(null)
@@ -448,6 +510,9 @@ const insight = ref<BookInsight | null>(null)
 const insightLoading = ref(false)
 const insightTab = ref<'novel' | 'unconventional' | 'links'>('novel')
 const library = ref<LibraryInsight | null>(null)
+const syncStatus = ref<SyncStatus | null>(null)
+const syncRunning = computed(() => syncStatus.value?.running === true)
+let syncTimer: ReturnType<typeof setInterval> | null = null
 
 // Flikarna visar ny kunskap, avvikelser och korskopplingar.
 const insightTabs = computed(() => {
@@ -457,6 +522,43 @@ const insightTabs = computed(() => {
     { id: 'unconventional' as const, label: 'Okonventionellt', count: data?.unconventional.length ?? 0 },
     { id: 'links' as const, label: 'Kopplingar', count: data?.cross_links.length ?? 0 },
   ]
+})
+
+// syncProgress visar vilken bok som hämtas just nu.
+const syncProgress = computed(() => {
+  const status = syncStatus.value
+  if (!status || !status.total) {
+    return 'Hämtar böcker från biblioteket…'
+  }
+  return `Hämtar ${status.processed}/${status.total}: ${status.current}`
+})
+
+// syncSummary sammanfattar den senaste synken i kort form.
+const syncSummary = computed(() => {
+  const status = syncStatus.value
+  if (!status) {
+    return ''
+  }
+  if (status.error) {
+    return `Fel: ${status.error}`
+  }
+  const parts: string[] = []
+  if (status.imported.length) {
+    parts.push(`${status.imported.length} nya`)
+  }
+  if (status.updated.length) {
+    parts.push(`${status.updated.length} uppdaterade`)
+  }
+  if (status.skipped) {
+    parts.push(`${status.skipped} redan importerade`)
+  }
+  if (status.reextracted) {
+    parts.push(`${status.reextracted} om-analyserade`)
+  }
+  if (status.failed.length) {
+    parts.push(`${status.failed.length} misslyckade`)
+  }
+  return parts.length ? parts.join(' · ') : 'Alla böcker är redan importerade.'
 })
 
 // verdictLabel översätter bedömningen till svenska.
@@ -495,6 +597,48 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
   return (await response.json()) as T
 }
 
+// startSync startar en synk av webbiblioteket och följer dess läge.
+async function startSync() {
+  if (syncRunning.value) {
+    return
+  }
+  error.value = null
+  try {
+    syncStatus.value = await api<SyncStatus>('/sync', { method: 'POST' })
+    pollSync()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Okänt fel'
+  }
+}
+
+// pollSync hämtar synkens läge tills den är klar och laddar om böckerna.
+function pollSync() {
+  stopSyncPolling()
+  syncTimer = setInterval(async () => {
+    try {
+      const status = await api<SyncStatus>('/sync')
+      syncStatus.value = status
+      if (!status.running) {
+        stopSyncPolling()
+        if (status.error) {
+          error.value = status.error
+        }
+        await loadBooks()
+      }
+    } catch (e) {
+      stopSyncPolling()
+      error.value = e instanceof Error ? e.message : 'Okänt fel'
+    }
+  }, 1500)
+}
+
+function stopSyncPolling() {
+  if (syncTimer) {
+    clearInterval(syncTimer)
+    syncTimer = null
+  }
+}
+
 async function loadBooks() {
   loading.value = true
   error.value = null
@@ -524,13 +668,16 @@ async function selectBook(id: number) {
   results.value = {}
   insight.value = null
   insightTab.value = 'novel'
+  chapters.value = []
   try {
-    const [conceptResponse, graphResponse] = await Promise.all([
-      api<{ concepts: Concept[] }>(`/books/${id}/concepts?limit=40`),
+    const [conceptResponse, graphResponse, bookResponse] = await Promise.all([
+      api<{ concepts: Concept[] }>(`/books/${id}/concepts?limit=100`),
       api<{ nodes: GraphNode[]; edges: GraphEdge[] }>(`/books/${id}/graph`),
+      api<{ chapters: Chapter[] }>(`/books/${id}`),
     ])
     concepts.value = conceptResponse.concepts
     graph.value = graphResponse
+    chapters.value = bookResponse.chapters ?? []
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Okänt fel'
   }
@@ -653,6 +800,7 @@ function truncate(value: string, length: number) {
 }
 
 onMounted(loadBooks)
+onUnmounted(stopSyncPolling)
 </script>
 
 <style scoped>
@@ -728,6 +876,31 @@ h2 {
   font-size: 0.9rem;
 }
 
+.header-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.6rem;
+}
+
+.topnav {
+  display: flex;
+  gap: 1rem;
+}
+
+.topnav a {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+  text-decoration: none;
+  transition: color 120ms var(--ease);
+}
+
+.topnav a:hover {
+  color: var(--accent-soft);
+}
+
 .status {
   font-family: var(--mono);
   font-size: 0.68rem;
@@ -793,11 +966,71 @@ h2 {
   }
 }
 
+/* ---------- Kapitel ---------- */
+.chapters {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.chapters li {
+  border-left: 2px solid var(--line-strong);
+  padding-left: 0.75rem;
+}
+
+.chapter-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.chapter-title {
+  font-family: var(--serif);
+  font-size: 1rem;
+}
+
+.chapter-meta {
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.chapter-summary {
+  margin: 0.25rem 0 0;
+  color: var(--text-dim);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
 /* ---------- Böcker ---------- */
 ul {
   list-style: none;
   margin: 0;
   padding: 0;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.sync {
+  font-size: 0.7rem;
+  padding: 0.4rem 0.75rem;
+  letter-spacing: 0.02em;
+}
+
+.sync-status {
+  margin-top: 0.45rem;
+}
+
+.sync-status.error {
+  color: var(--accent-soft);
 }
 
 .books button,
@@ -827,6 +1060,14 @@ ul {
 .book.active {
   border-left-color: var(--accent);
   background: var(--panel-2);
+}
+
+.concept-def {
+  display: block;
+  margin-top: 0.2rem;
+  color: var(--text-dim);
+  font-size: 0.78rem;
+  line-height: 1.35;
 }
 
 .book-title {
