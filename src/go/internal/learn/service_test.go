@@ -95,3 +95,43 @@ func TestImportFailsForMissingFile(t *testing.T) {
 		t.Fatal("väntade fel för saknad fil")
 	}
 }
+
+func TestReextractAllRebuildsConcepts(t *testing.T) {
+	st := openStore(t)
+	path, err := testutil.BuildEpub(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := ImportBook(path, st, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := st.Concepts(result.Book.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, failed, err := ReextractAll(st, 60)
+	if err != nil {
+		t.Fatalf("omanalysen misslyckades: %v", err)
+	}
+	if done != 1 || failed != 0 {
+		t.Fatalf("väntade 1 ombyggd och 0 misslyckade, fick %d/%d", done, failed)
+	}
+	after, err := st.Concepts(result.Book.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) == 0 {
+		t.Fatal("omanalysen gav inga koncept")
+	}
+	if len(before) == len(after) && before[0].ID == after[0].ID {
+		t.Fatal("koncepten byttes inte ut")
+	}
+	edges, err := st.Edges(result.Book.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(edges) == 0 {
+		t.Fatal("grafen byggdes inte om")
+	}
+}
