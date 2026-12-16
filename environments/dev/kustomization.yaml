@@ -13,4 +13,21 @@ resources:
 
 # CNPG och Atlas operators hanteras av devenv
 
+# API:t delar dev-databasen med Atlas/CNPG så att importerade böcker
+# överlever att podden startas om. Secretet finns i environments/dev/db.
+patches:
+  - target:
+      kind: Deployment
+      name: go-api
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: repo-template-db-app-credentials
+              key: uri
+              optional: true
+
 # Images sätts av Tilt via docker_build + default_registry

@@ -42,3 +42,22 @@ spec:
               value: ""
             - name: CORS_ORIGINS
               value: "*"
+            # Calibre-Web-inloggningen för knappen "Hämta från
+            # books.simonbrundin.com". Secret skapas med
+            # scripts/sync-calibre-web-secret.sh och är valfri: utan den
+            # svarar synken med ett tydligt fel i stället för att podden
+            # inte startar.
+            - name: LEARN_CALIBRE_WEB_URL
+              value: "https://books.simonbrundin.com"
+            - name: LEARN_CALIBRE_WEB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: calibre-web-credentials
+                  key: username
+                  optional: true
+            - name: LEARN_CALIBRE_WEB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: calibre-web-credentials
+                  key: password
+                  optional: true
