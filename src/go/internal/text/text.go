@@ -17,14 +17,112 @@ import (
 var wordRe = regexp.MustCompile(`[\p{L}\p{N}][\p{L}\p{N}'’-]*`)
 
 // definitionPatterns hittar definitioner av formen "X är ...".
+//
+// Mönstren kräver en tydlig definitionsmarkör. Det breda "X is ..." skulle
+// annars göra varje beskrivande mening ("Sandra is more like my mother")
+// till en definition av ett personnamn.
 var definitionPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`^([\p{L}\p{N}'’-]+(?: [\p{L}\p{N}'’-]+){0,4}?) (?i:is|are) (.+)$`),
+	regexp.MustCompile(`^([\p{L}\p{N}'’-]+(?: [\p{L}\p{N}'’-]+){0,4}?) (?i:(?:is|are) )((?:a|an|the) .+)$`),
 	regexp.MustCompile(`^([\p{L}\p{N}'’-]+(?: [\p{L}\p{N}'’-]+){0,4}?) (?i:refers to) (.+)$`),
 	regexp.MustCompile(`^([\p{L}\p{N}'’-]+(?: [\p{L}\p{N}'’-]+){0,4}?) (?i:means) (.+)$`),
+	regexp.MustCompile(`^([\p{L}\p{N}'’-]+(?: [\p{L}\p{N}'’-]+){0,4}?) (?i:is defined as) (.+)$`),
+	regexp.MustCompile(`^([\p{L}\p{N}'’-]+(?: [\p{L}\p{N}'’-]+){0,4}?) (?i:stands for) (.+)$`),
+	regexp.MustCompile(`^([\p{L}\p{N}'’-]+(?: [\p{L}\p{N}'’-]+){0,4}?) (?i:is called) (.+)$`),
 	regexp.MustCompile(`^([\p{L}\p{N}'’-]+(?: [\p{L}\p{N}'’-]+){0,2}?)[:\-—] +(.+)$`),
-	regexp.MustCompile(`^([\p{L}\p{N}'’-]+(?: [\p{L}\p{N}'’-]+){0,4}?) (?i:är|är en|är ett|är en typ av) (.+)$`),
+	regexp.MustCompile(`^([\p{L}\p{N}'’-]+(?: [\p{L}\p{N}'’-]+){0,4}?) (?i:är )((?:en|ett) .+)$`),
 	regexp.MustCompile(`^([\p{L}\p{N}'’-]+(?: [\p{L}\p{N}'’-]+){0,4}?) (?i:beskrivs som) (.+)$`),
 	regexp.MustCompile(`^([\p{L}\p{N}'’-]+(?: [\p{L}\p{N}'’-]+){0,4}?) (?i:kan definieras som) (.+)$`),
+}
+
+// weakDefinition är meningar som ser ut som definitioner men beskriver en
+// person eller en tillfällig egenskap snarare än ett begrepp.
+func weakDefinition(definition string) bool {
+	if len([]rune(definition)) < 8 {
+		return true
+	}
+	// Siffror och ISBN-rader är inte definitioner.
+	firstRune := []rune(definition)[0]
+	if firstRune >= '0' && firstRune <= '9' {
+		return true
+	}
+	words := strings.Fields(strings.ToLower(definition))
+	if len(words) == 0 {
+		return true
+	}
+	first := strings.Trim(words[0], ".,;:!?()[]\"'“”–—")
+	weakStart := map[string]bool{
+		"more": true, "less": true, "very": true, "really": true, "quite": true,
+		"too": true, "so": true, "as": true, "like": true, "not": true, "no": true,
+		"also": true, "just": true, "only": true, "even": true, "still": true,
+		"often": true, "always": true, "never": true, "sometimes": true,
+		"primarily": true, "mostly": true, "another": true, "such": true,
+		"well": true, "yes": true, "okay": true, "oh": true,
+		"hi": true, "hey": true, "thanks": true, "sorry": true,
+		"while": true, "when": true, "where": true, "which": true,
+		"who": true, "whose": true, "that": true, "this": true,
+		"these": true, "those": true, "it": true, "its": true,
+		"they": true, "their": true, "we": true, "our": true,
+		"you": true, "your": true, "i": true, "my": true, "me": true,
+		"us": true, "there": true, "here": true, "everyone": true,
+		"everybody": true, "he": true, "she": true, "him": true, "her": true,
+		"walking": true, "talking": true, "looking": true, "sitting": true,
+		"standing": true, "going": true, "coming": true, "saying": true,
+		"doing": true, "being": true, "having": true,
+	}
+	if weakStart[first] {
+		return true
+	}
+	return false
+}
+
+// PersonWords markerar personbeskrivningar. De används bara för att
+// avgöra om ett versaliserat ord är ett personnamn, inte för att rensa
+// definitioner av vanliga begrepp.
+var PersonWords = map[string]bool{
+	"he": true, "she": true, "his": true, "her": true, "him": true,
+	"himself": true, "herself": true, "mother": true, "father": true,
+	"mom": true, "dad": true, "wife": true, "husband": true, "son": true,
+	"daughter": true, "family": true, "man": true, "woman": true,
+	"boy": true, "girl": true, "friend": true, "boss": true,
+	"employee": true, "colleague": true, "neighbor": true, "neighbour": true,
+	"lady": true, "gentleman": true, "guy": true, "kid": true,
+	"author": true, "supervisor": true, "engineer": true, "manager": true,
+	"startup": true, "business": true, "firm": true, "organization": true,
+	"agency": true, "team": true, "department": true,
+	"director": true, "president": true, "professor": true, "doctor": true,
+	"teacher": true, "student": true, "writer": true, "editor": true,
+	"consultant": true, "partner": true, "customer": true, "client": true,
+	"town": true, "city": true, "village": true, "country": true,
+	"company": true, "corporation": true, "factory": true, "plant": true,
+	"office": true, "building": true, "street": true, "road": true,
+	"river": true, "mountain": true, "island": true,
+}
+
+// isCapitalized svarar på om texten inleds med versal.
+func isCapitalized(value string) bool {
+	for _, r := range value {
+		if r >= 'a' && r <= 'z' {
+			return false
+		}
+		if r >= 'A' && r <= 'Z' {
+			return true
+		}
+	}
+	return false
+}
+
+// isAllCapitalized svarar på om texten enbart består av versaler.
+func isAllCapitalized(value string) bool {
+	letters := 0
+	for _, r := range value {
+		if r >= 'a' && r <= 'z' {
+			return false
+		}
+		if r >= 'A' && r <= 'Z' {
+			letters++
+		}
+	}
+	return letters > 1
 }
 
 // LooksLikeProse svarar på om en text ser ut som förklaring och inte
@@ -357,6 +455,127 @@ var GenericWords = map[string]bool{
 	"holds":         true,
 	"bring":         true,
 	"happens":       true,
+	"people":        true,
+	"person":        true,
+	"persons":       true,
+	"man":           true,
+	"men":           true,
+	"woman":         true,
+	"women":         true,
+	"child":         true,
+	"children":      true,
+	"boy":           true,
+	"girl":          true,
+	"family":        true,
+	"friend":        true,
+	"friends":       true,
+	"thing":         true,
+	"things":        true,
+	"way":           true,
+	"ways":          true,
+	"day":           true,
+	"days":          true,
+	"year":          true,
+	"years":         true,
+	"week":          true,
+	"month":         true,
+	"life":          true,
+	"world":         true,
+	"place":         true,
+	"home":          true,
+	"house":         true,
+	"school":        true,
+	"story":         true,
+	"stories":       true,
+	"book":          true,
+	"books":         true,
+	"word":          true,
+	"words":         true,
+	"another":       true,
+	"whatever":      true,
+	"whenever":      true,
+	"wherever":      true,
+	"whoever":       true,
+	"where":         true,
+	"self":          true,
+	"outside":       true,
+	"inside":        true,
+	"above":         true,
+	"below":         true,
+	"behind":        true,
+	"beyond":        true,
+	"within":        true,
+	"across":        true,
+	"along":         true,
+	"among":         true,
+	"between":       true,
+	"against":       true,
+	"during":        true,
+	"through":       true,
+	"throughout":    true,
+	"toward":        true,
+	"towards":       true,
+	"upon":          true,
+	"underneath":    true,
+	"whose":         true,
+	"yeah":          true,
+	"yes":           true,
+	"okay":          true,
+	"ok":            true,
+	"sure":          true,
+	"right":         true,
+	"well":          true,
+	"fine":          true,
+	"listen":        true,
+	"remember":      true,
+	"wait":          true,
+	"thanks":        true,
+	"thank":         true,
+	"sorry":         true,
+	"please":        true,
+	"hello":         true,
+	"hi":            true,
+	"hey":           true,
+	"oh":            true,
+	"ah":            true,
+	"huh":           true,
+	"hmm":           true,
+	"suppose":       true,
+	"think":         true,
+	"tells":         true,
+	"told":          true,
+	"look":          true,
+	"looks":         true,
+	"mean":          true,
+	"guess":         true,
+	"anyhow":        true,
+	"somehow":       true,
+	"mine":          true,
+	"yours":         true,
+	"hers":          true,
+	"ours":          true,
+	"theirs":        true,
+	"those":         true,
+	"these":         true,
+	"every":         true,
+	"each":          true,
+	"according":     true,
+	"interview":     true,
+	"money":         true,
+	"information":   true,
+	"technology":    true,
+	"goal":          true,
+	"goals":         true,
+	"one":           true,
+	"two":           true,
+	"three":         true,
+	"four":          true,
+	"five":          true,
+	"six":           true,
+	"seven":         true,
+	"eight":         true,
+	"nine":          true,
+	"ten":           true,
 	"write":         true,
 	"writes":        true,
 	"provide":       true,
@@ -640,6 +859,91 @@ func TermFrequencies(s string) map[string]int {
 	return counts
 }
 
+// backMatterTitles är avsnitt som inte hör till bokens innehåll.
+var backMatterTitles = map[string]bool{
+	"index": true, "about the author": true, "about the authors": true,
+	"colophon": true, "copyright": true, "cover": true, "title page": true,
+	"dedication": true, "acknowledgments": true, "acknowledgements": true,
+	"also by": true, "praise": true, "production editor": true,
+	"bibliography": true, "references": true, "further reading": true,
+	"appendix": true,
+}
+
+// IsBackMatter svarar på om en kapiteltitel är index, kolofon eller
+// liknande och alltså inte hör till bokens innehåll.
+func IsBackMatter(title string) bool {
+	return backMatterTitles[strings.ToLower(strings.TrimSpace(title))]
+}
+
+// ChapterSummary väljer de första beskrivande meningarna i ett kapitel.
+//
+// Vanlig frekvenssammanfattning fastnar lätt i dialog och upprepningar.
+// Här hoppas repliker och mycket korta meningar över, så att
+// sammanfattningen beskriver kapitlets innehåll i stället för en enskild
+// replikväxling.
+func ChapterSummary(s string, maxSentences int) string {
+	sents := Sentences(s)
+	var chosen []string
+	for _, sentence := range sents {
+		if quoteRatio(sentence) > 0.2 || len(strings.Fields(sentence)) < 6 {
+			continue
+		}
+		if boilerplate(sentence) {
+			continue
+		}
+		chosen = append(chosen, sentence)
+		if len(chosen) == maxSentences {
+			break
+		}
+	}
+	if len(chosen) == 0 {
+		if len(sents) <= maxSentences {
+			return strings.Join(sents, " ")
+		}
+		return strings.Join(sents[:maxSentences], " ")
+	}
+	return strings.Join(chosen, " ")
+}
+
+// boilerplate känner igen förlags- och copyrighttext som inte säger
+// något om kapitlets innehåll.
+func boilerplate(sentence string) bool {
+	lower := strings.ToLower(sentence)
+	for _, marker := range []string{
+		"early release", "all rights reserved", "isbn", "o’reilly", "o'reilly",
+		"copyright ©", "published by", "raw and unedited", "work in progress",
+		"this is a work", "defmacro software", "this will be the",
+		"of the final book", "how we might improve", "printed in the united states",
+		"gravenstein highway", "sebastopol", "online editions", "oreilly.com",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// quoteRatio ger hur stor del av tecknen som står inom citattecken.
+func quoteRatio(s string) float64 {
+	runes := []rune(s)
+	if len(runes) == 0 {
+		return 0
+	}
+	inside := 0
+	quoted := 0
+	for _, r := range runes {
+		switch r {
+		case '“', '”', '"':
+			inside = 1 - inside
+			continue
+		}
+		if inside == 1 {
+			quoted++
+		}
+	}
+	return float64(quoted) / float64(len(runes))
+}
+
 // Summarize bygger en sammanfattning baserad på nyckelordsfrekvens och position.
 func Summarize(s string, maxSentences int) string {
 	sents := Sentences(s)
@@ -701,7 +1005,10 @@ func FindDefinitions(s string, limit int) []Definition {
 	var found []Definition
 	seen := map[string]bool{}
 	for _, sentence := range Sentences(s) {
-		for _, pattern := range definitionPatterns {
+		// Citattecken före en replik ska inte hindra definitionen
+		// ("Throughput is the money coming in.").
+		sentence = strings.Trim(sentence, "\"'“”‘’ ")
+		for patternIndex, pattern := range definitionPatterns {
 			match := pattern.FindStringSubmatch(sentence)
 			if match == nil {
 				continue
@@ -723,6 +1030,31 @@ func FindDefinitions(s string, limit int) []Definition {
 				continue
 			}
 			if !LooksLikeProse(definition) {
+				continue
+			}
+			if len(words) == 1 && GenericWords[first] {
+				continue
+			}
+			// En etikett i versaler följd av kolon är en diagrampost
+			// ("CHURCH: Activity to enjoy together"), inte en definition.
+			if patternIndex == 6 && isAllCapitalized(term) && IsCommonEnglish(term) {
+				continue
+			}
+			// Kolon i löptext är oftast repliker ("Mara: If ..."), inte
+			// definitioner. Kräv att förklaringen börjar med ett
+			// innehållsord.
+			if patternIndex == 6 {
+				// Kolon efter ett enskilt versaliserat ord är nästan
+				// alltid en rubrik eller en replik ("Alex: ...").
+				if len(words) == 1 && isCapitalized(term) {
+					continue
+				}
+				firstWord := strings.Trim(strings.Fields(strings.ToLower(definition))[0], ".,;:!?()[]\"'“”–—")
+				if Stopwords[firstWord] || GenericWords[firstWord] || strings.Contains(firstWord, "'") {
+					continue
+				}
+			}
+			if weakDefinition(definition) {
 				continue
 			}
 			// En definition som upprepar termen gång på gång är sannolikt

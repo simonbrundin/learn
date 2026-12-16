@@ -320,6 +320,56 @@ func (p *Postgres) AddConcepts(concepts []model.Concept) error {
 	return tx.Commit()
 }
 
+// ReplaceConcepts byter ut bokens koncept och relationer utan att röra
+// boken eller dess kapitel.
+func (p *Postgres) ReplaceConcepts(bookID int64, concepts []model.Concept, edges []model.Edge) error {
+	tx, err := p.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, statement := range []string{
+		"DELETE FROM attempts WHERE question_id IN (SELECT id FROM questions WHERE book_id = $1)",
+		"DELETE FROM questions WHERE book_id = $1",
+		"DELETE FROM edges WHERE book_id = $1",
+		"DELETE FROM concepts WHERE book_id = $1",
+	} {
+		if _, err := tx.Exec(statement, bookID); err != nil {
+			return err
+		}
+	}
+
+	insertConcept, err := tx.Prepare(
+		`INSERT INTO concepts (book_id, chapter_id, name, definition, summary, kind, keywords, quotes, importance, mentions)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`)
+	if err != nil {
+		return err
+	}
+	defer insertConcept.Close()
+	for i := range concepts {
+		keywords, _ := json.Marshal(concepts[i].Keywords)
+		quotes, _ := json.Marshal(concepts[i].Quotes)
+		if err := insertConcept.QueryRow(concepts[i].BookID, concepts[i].ChapterID, concepts[i].Name,
+			concepts[i].Definition, concepts[i].Summary, concepts[i].Kind, keywords,
+			quotes, concepts[i].Importance, concepts[i].Mentions).Scan(&concepts[i].ID); err != nil {
+			return err
+		}
+	}
+
+	insertEdge, err := tx.Prepare(
+		"INSERT INTO edges (source_id, target_id, relation, weight, book_id) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING")
+	if err != nil {
+		return err
+	}
+	defer insertEdge.Close()
+	for _, edge := range edges {
+		if _, err := insertEdge.Exec(edge.SourceID, edge.TargetID, edge.Relation, edge.Weight, edge.BookID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // Concepts returnerar koncepten, filtrerade på bok om bookID anges.
 func (p *Postgres) Concepts(bookID int64) ([]model.Concept, error) {
 	query := `SELECT id, book_id, chapter_id, name, definition, summary, kind, keywords, quotes, importance, mentions

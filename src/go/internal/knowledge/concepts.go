@@ -13,6 +13,14 @@ import (
 // capitalizedRe matchar versaler, frasade uttryck och numrerade termer.
 var capitalizedRe = regexp.MustCompile(`\b([A-Z][\p{L}\p{N}'’-]+(?:[ ]+(?:of|the|and|for|in|on|to|or|as|de|och|av)[ ]+[A-Z][\p{L}\p{N}'’-]+|[ ]+[A-Z0-9][\p{L}\p{N}'’-]*)*)`)
 
+// phraseWordRe matchar ord i löptext för frasletning.
+var phraseWordRe = regexp.MustCompile(`[\p{L}\p{N}][\p{L}\p{N}'’-]*`)
+
+// personUseRe hittar namn som utför en typisk personhandling, till
+// exempel "Jonah said" eller "Herbie walked". Det skiljer romanfigurer
+// från begrepp som "Throughput".
+var personUseRe = regexp.MustCompile(`\b([A-Z][\p{L}'’-]+) (?:said|asked|told|replied|answered|smiled|laughed|nodded|shook|looked|walked|ran|stood|sat|thought|knew|wanted|needed|went|came|took|gave|turned|continued|began|started|stopped|watched|listened|called|yelled|shouted)\b`)
+
 // genericTerms är rubriker som inte är koncept.
 var genericTerms = map[string]bool{
 	"chapter": true, "part": true, "introduction": true, "conclusion": true,
@@ -28,6 +36,7 @@ var genericTerms = map[string]bool{
 	"difficulty": true, "languages": true, "edition": true, "version": true,
 	"copyright": true, "introduction to": true, "background": true,
 	"step": true, "steps": true, "list": true, "review": true,
+	"hint": true, "hints": true, "alternatives": true, "alternative": true,
 }
 
 // scored är en term med sitt viktvärde.
@@ -72,6 +81,8 @@ func (e *ConceptExtractor) Extract(episodes []model.Episode, bookID int64) []mod
 		return nil
 	}
 
+	episodes = withoutBackMatter(episodes)
+
 	globalCounts := map[string]int{}
 	perEpisode := make([][]string, 0, len(episodes))
 	for _, episode := range episodes {
@@ -99,11 +110,21 @@ func (e *ConceptExtractor) Extract(episodes []model.Episode, bookID int64) []mod
 			profiles[key] = merged
 		}
 	}
+	definitions = dropPersonDefinitions(definitions, profiles)
+	persons := personUses(episodes)
 
 	candidates := map[string]*conceptCandidate{}
+	phraseCandidates := map[string]*conceptCandidate{}
 
 	for index, episode := range episodes {
-		for _, sentence := range perEpisode[index] {
+		for sentenceIndex, sentence := range perEpisode[index] {
+			// Kontexten är meningen och nästa mening, så att definitionen
+			// och dess förklaring hålls ihop. Tidigare blandades meningar
+			// från hela boken, vilket gav osammanhängande sammanfattningar.
+			context := sentence
+			if sentenceIndex+1 < len(perEpisode[index]) {
+				context += " " + perEpisode[index][sentenceIndex+1]
+			}
 			for _, term := range candidateTerms(sentence) {
 				key := strings.ToLower(term)
 				entry, ok := candidates[key]
@@ -112,9 +133,16 @@ func (e *ConceptExtractor) Extract(episodes []model.Episode, bookID int64) []mod
 					candidates[key] = entry
 				}
 				entry.mentions++
-				if len(entry.sentences) < 12 {
-					entry.sentences = append(entry.sentences, sentence)
+				entry.addContext(context)
+			}
+			for _, phrase := range lowercasePhrases(sentence) {
+				entry, ok := phraseCandidates[phrase]
+				if !ok {
+					entry = &conceptCandidate{}
+					phraseCandidates[phrase] = entry
 				}
+				entry.mentions++
+				entry.addContext(context)
 			}
 		}
 		for _, term := range candidateTerms(episode.Title) {
@@ -132,8 +160,27 @@ func (e *ConceptExtractor) Extract(episodes []model.Episode, bookID int64) []mod
 		}
 	}
 
+	allCaps := map[string]bool{}
+	// Återkommande små bokstäver-fraser är också begrepp, till exempel
+	// "dependent events" och "operating expenses" som sällan skrivs med
+	// versal men bär bokens kunskap.
+	for phrase, entry := range phraseCandidates {
+		if entry.mentions < 4 || candidates[phrase] != nil {
+			continue
+		}
+		candidates[phrase] = entry
+	}
+
 	for key, entry := range candidates {
 		entry.name = e.canonicalName(key, entry.sentences, definitions)
+		allCaps[key] = isAllCaps(entry.name)
+	}
+	// Enskilda ord som uppträder som personer i berättelsen är figurer,
+	// inte begrepp.
+	for key := range candidates {
+		if len(strings.Fields(key)) == 1 && persons[key] >= 2 {
+			delete(candidates, key)
+		}
 	}
 
 	var ranked []scored
@@ -152,7 +199,7 @@ func (e *ConceptExtractor) Extract(episodes []model.Episode, bookID int64) []mod
 		}
 		return ranked[i].key < ranked[j].key
 	})
-	ranked = e.preferStrongConcepts(ranked, definitions, profiles)
+	ranked = e.preferStrongConcepts(ranked, definitions, profiles, allCaps)
 	if len(ranked) > e.MaxConcepts {
 		ranked = ranked[:e.MaxConcepts]
 	}
@@ -164,14 +211,16 @@ func (e *ConceptExtractor) Extract(episodes []model.Episode, bookID int64) []mod
 		if def, ok := definitions[item.key]; ok {
 			definition = def.Definition
 		}
-		sample := strings.Join(entry.sentences, " ")
-		summary := text.Summarize(sample, 3)
+		// Sammanfattningen kommer från en enda sammanhängande kontext i
+		// stället för från meningar utspridda över hela boken.
+		context := entry.firstContext()
+		summary := context
 		if summary == "" {
 			summary = definition
 		}
 
 		var keywords []string
-		for _, keyword := range text.Keywords(sample, 15) {
+		for _, keyword := range text.Keywords(context, 15) {
 			if keyword == item.key || strings.Contains(keyword, item.key) {
 				continue
 			}
@@ -182,7 +231,7 @@ func (e *ConceptExtractor) Extract(episodes []model.Episode, bookID int64) []mod
 		}
 
 		var quotes []string
-		for _, quote := range text.FindQuotes(strings.Join(entry.sentences, " "), 4) {
+		for _, quote := range text.FindQuotes(context, 4) {
 			if strings.Contains(strings.ToLower(quote), item.key) {
 				quotes = append(quotes, quote)
 			}
@@ -320,6 +369,23 @@ func cleanTerm(term string) string {
 	if len(words) == 1 && text.GenericWords[strings.ToLower(words[0])] {
 		return ""
 	}
+	// Numrerade listrubriker ("Number 3", "Option 1", "Code 04h") är
+	// tabellinnehåll, inte begrepp.
+	if len(words) > 1 {
+		switch strings.ToLower(words[0]) {
+		case "number", "option", "figure", "step", "part", "chapter", "table", "page", "code", "function":
+			return ""
+		}
+	}
+	// Siffertermer är bara begrepp i kända mönster som "System 1" och
+	// "Quadrant II"; "Function 9" och "Code 04h" är tabellrader.
+	if containsDigit(term) {
+		switch strings.ToLower(words[0]) {
+		case "system", "type", "level", "phase", "stage", "quadrant":
+		default:
+			return ""
+		}
+	}
 	// Släpp fotnotsmarkörer i slutet, till exempel "Ruby Capybara 17".
 	for len(words) > 1 {
 		last := words[len(words)-1]
@@ -366,6 +432,54 @@ func cleanTerm(term string) string {
 		return ""
 	}
 	return strings.Join(words, " ")
+}
+
+// lowercasePhrases hittar återkommande två- och treordsfraser i gemener.
+func lowercasePhrases(sentence string) []string {
+	words := phraseWordRe.FindAllString(sentence, -1)
+	if len(words) < 2 {
+		return nil
+	}
+	var phrases []string
+	for size := 2; size <= 3; size++ {
+		for start := 0; start+size <= len(words); start++ {
+			part := words[start : start+size]
+			if !lowercasePhrase(part) {
+				continue
+			}
+			phrases = append(phrases, strings.Join(part, " "))
+		}
+	}
+	return phrases
+}
+
+// lowercasePhrase svarar på om orden bildar en meningsfull fras: alla ord
+// skrivs med gemener, ingen är ett stoppord och minst ett är ovanligt.
+func lowercasePhrase(words []string) bool {
+	rare := false
+	for _, word := range words {
+		lower := strings.ToLower(word)
+		if lower != word || len([]rune(lower)) < 3 {
+			return false
+		}
+		if text.Stopwords[lower] || text.GenericWords[lower] {
+			return false
+		}
+		if !text.IsCommonWord(lower) {
+			rare = true
+		}
+	}
+	return rare
+}
+
+// containsDigit svarar på om en term innehåller en siffra.
+func containsDigit(value string) bool {
+	for _, r := range value {
+		if r >= '0' && r <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 // caseProfile beskriver hur en term skrivs i texten.
@@ -421,42 +535,170 @@ func isLowercase(word string) bool {
 	return runes[0] >= 'a' && runes[0] <= 'z'
 }
 
-// preferStrongConcepts sorterar bort termer som bara är vanliga ord i
-// början av en mening, så länge boken har tillräckligt många tydliga
-// begrepp.
+// preferStrongConcepts sorterar bort termer som bara är vanliga ord eller
+// personnamn. Om boken har få starka begrepp behålls flerordstermer, men
+// aldrig enskilda ord som bara förekommer versaliserade (typiska namn).
 func (e *ConceptExtractor) preferStrongConcepts(
 	ranked []scored,
 	definitions map[string]text.Definition,
 	profiles map[string]caseProfile,
+	allCaps map[string]bool,
 ) []scored {
 	var strong, weak []scored
 	for _, item := range ranked {
-		if isStrongConcept(item.key, definitions, profiles) {
+		if isStrongConcept(item.key, definitions, profiles, allCaps[item.key]) {
 			strong = append(strong, item)
 			continue
 		}
 		weak = append(weak, item)
 	}
-	if len(strong) < e.MinStrongConcepts {
-		return ranked
+	if len(strong) >= 3 {
+		return strong
+	}
+	for _, item := range weak {
+		if len(strings.Fields(item.key)) > 1 {
+			strong = append(strong, item)
+		}
 	}
 	return strong
 }
 
 // isStrongConcept svarar på om en term är ett begrepp: den har en
-// definition eller skrivs alltid med versal, vilket tyder på ett
-// eget begrepp snarare än ett vanligt ord.
-func isStrongConcept(key string, definitions map[string]text.Definition, profiles map[string]caseProfile) bool {
+// definition, är flerordsterm, eller förekommer även med gemener (vilket
+// skiljer vanliga begrepp som "throughput" från personnamn som "Herbie").
+func isStrongConcept(key string, definitions map[string]text.Definition, profiles map[string]caseProfile, allCaps bool) bool {
+	profile := profiles[key]
+	words := strings.Fields(key)
 	if _, ok := definitions[key]; ok {
+		if allCaps {
+			// "SPECIAL OFFER"-rubriker och diagrametiketter.
+			if len(words) > 1 {
+				return false
+			}
+			if profile.lower > 0 {
+				return false
+			}
+			if len([]rune(key)) > 5 && text.IsCommonEnglish(key) {
+				return false
+			}
+		}
 		return true
 	}
-	for _, word := range strings.Fields(key) {
-		profile, ok := profiles[strings.ToLower(word)]
-		if ok && profile.midCapital > 0 && profile.lower == 0 {
+	if len(words) > 1 {
+		if allCaps {
+			return false
+		}
+		// Egennamn skrivs bara med versaler och förekommer aldrig med
+		// gemener, till exempel "Eli Goldratt".
+		if profile.lower == 0 && allWordsCapitalized(words) && !hasDigit(key) {
+			return false
+		}
+		return profile.midCapital > 0 || profile.lower > 0
+	}
+	// Ett enskilt ord utan definition är för osäkert: det kan vara en
+	// person, en interjektion eller ett vanligt ord.
+	return false
+}
+
+// allWordsCapitalized svarar på om varje ord inleds med versal.
+func allWordsCapitalized(words []string) bool {
+	for _, word := range words {
+		if !isCapitalized(word) {
+			return false
+		}
+	}
+	return true
+}
+
+// hasDigit svarar på om termen innehåller en siffra.
+func hasDigit(value string) bool {
+	for _, r := range value {
+		if r >= '0' && r <= '9' {
 			return true
 		}
 	}
 	return false
+}
+
+// isAllCaps svarar på om ett ord enbart består av versaler.
+func isAllCaps(value string) bool {
+	letters := 0
+	for _, r := range value {
+		if r >= 'a' && r <= 'z' {
+			return false
+		}
+		if r >= 'A' && r <= 'Z' {
+			letters++
+		}
+	}
+	return letters > 1
+}
+
+// dropPersonDefinitions tar bort definitioner som egentligen beskriver en
+// person. Det gäller bara ord som alltid skrivs med versal (namn) och som
+// beskrivs med personord, till exempel "Ralph is a family man".
+func dropPersonDefinitions(
+	definitions map[string]text.Definition,
+	profiles map[string]caseProfile,
+) map[string]text.Definition {
+	for key, definition := range definitions {
+		if profiles[key].lower > 0 {
+			continue
+		}
+		words := strings.Fields(strings.ToLower(definition.Definition))
+		for _, word := range words {
+			if text.PersonWords[strings.Trim(word, ".,;:!?()[]\"'“”–—")] {
+				delete(definitions, key)
+				break
+			}
+		}
+	}
+	return definitions
+}
+
+// withoutBackMatter tar bort index, kolofon och liknande avsnitt.
+func withoutBackMatter(episodes []model.Episode) []model.Episode {
+	kept := episodes[:0]
+	for _, episode := range episodes {
+		if text.IsBackMatter(episode.Title) {
+			continue
+		}
+		kept = append(kept, episode)
+	}
+	return kept
+}
+
+// personUses räknar hur ofta varje ord uppträder som en person som säger
+// eller gör något.
+func personUses(episodes []model.Episode) map[string]int {
+	counts := map[string]int{}
+	for _, episode := range episodes {
+		for _, match := range personUseRe.FindAllStringSubmatch(episode.Text, -1) {
+			counts[strings.ToLower(match[1])]++
+		}
+	}
+	return counts
+}
+
+// addContext sparar en sammanhängande kontext, utan dubbletter.
+func (c *conceptCandidate) addContext(context string) {
+	if context == "" || len(c.sentences) >= 8 {
+		return
+	}
+	for _, existing := range c.sentences {
+		if existing == context {
+			return
+		}
+	}
+	c.sentences = append(c.sentences, context)
+}
+
+// firstContext ger den första (och därmed tidigaste) kontexten.
+func (c *conceptCandidate) firstContext() string {
+	if len(c.sentences) == 0 {
+		return ""
+	}
+	return c.sentences[0]
 }
 
 // round avrundar till given decimal.

@@ -9,6 +9,7 @@ type Repository interface {
 	AddBook(book *model.Book) error
 	AddChapter(chapter *model.Chapter) error
 	AddConcepts(concepts []model.Concept) error
+	ReplaceConcepts(bookID int64, concepts []model.Concept, edges []model.Edge) error
 	AddEdge(edge model.Edge) error
 	AddQuestions(questions []model.Question) error
 	AddAttempt(attempt *model.Attempt) error

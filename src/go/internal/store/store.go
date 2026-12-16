@@ -354,6 +354,62 @@ func (s *Store) AddConcepts(concepts []model.Concept) error {
 	return tx.Commit()
 }
 
+// ReplaceConcepts byter ut bokens koncept och relationer utan att röra
+// boken eller dess kapitel. Frågor som byggde på de gamla koncepten tas
+// bort; de genereras om vid behov.
+func (s *Store) ReplaceConcepts(bookID int64, concepts []model.Concept, edges []model.Edge) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, statement := range []string{
+		"DELETE FROM attempts WHERE question_id IN (SELECT id FROM questions WHERE book_id = ?)",
+		"DELETE FROM questions WHERE book_id = ?",
+		"DELETE FROM edges WHERE book_id = ?",
+		"DELETE FROM concepts WHERE book_id = ?",
+	} {
+		if _, err := tx.Exec(statement, bookID); err != nil {
+			return err
+		}
+	}
+
+	insertConcept, err := tx.Prepare(
+		"INSERT INTO concepts (book_id, chapter_id, name, definition, summary, kind, keywords, quotes, importance, mentions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+	if err != nil {
+		return err
+	}
+	defer insertConcept.Close()
+	for i := range concepts {
+		keywords, _ := json.Marshal(concepts[i].Keywords)
+		quotes, _ := json.Marshal(concepts[i].Quotes)
+		result, err := insertConcept.Exec(concepts[i].BookID, concepts[i].ChapterID, concepts[i].Name,
+			concepts[i].Definition, concepts[i].Summary, concepts[i].Kind, string(keywords),
+			string(quotes), concepts[i].Importance, concepts[i].Mentions)
+		if err != nil {
+			return err
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			return err
+		}
+		concepts[i].ID = id
+	}
+
+	insertEdge, err := tx.Prepare(
+		"INSERT OR IGNORE INTO edges (source_id, target_id, relation, weight, book_id) VALUES (?, ?, ?, ?, ?)")
+	if err != nil {
+		return err
+	}
+	defer insertEdge.Close()
+	for _, edge := range edges {
+		if _, err := insertEdge.Exec(edge.SourceID, edge.TargetID, edge.Relation, edge.Weight, edge.BookID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // Concepts returnerar koncepten, filtrerade på bok om bookID anges.
 func (s *Store) Concepts(bookID int64) ([]model.Concept, error) {
 	query := "SELECT id, book_id, chapter_id, name, definition, summary, kind, keywords, quotes, importance, mentions FROM concepts"

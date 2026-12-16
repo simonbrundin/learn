@@ -165,7 +165,7 @@ func parseGlobalFlags(args []string) (string, []string) {
 
 func cmdImport(args []string, st store.Repository) int {
 	fs := flag.NewFlagSet("import", flag.ExitOnError)
-	maxConcepts := fs.Int("max-concepts", 120, "max antal koncept per bok")
+	maxConcepts := fs.Int("max-concepts", 60, "max antal koncept per bok")
 	positional, err := parseFlags(fs, args)
 	if err != nil {
 		return 1
@@ -217,7 +217,7 @@ func cmdSync(args []string, st store.Repository) int {
 	library := fs.String("library", "", "Calibre-biblioteket (default: $LEARN_CALIBRE_LIBRARY eller ~/calibre)")
 	watch := fs.Bool("watch", false, "kör synken om med jämna mellanrum")
 	interval := fs.Duration("interval", 10*time.Minute, "intervall mellan synkar vid --watch")
-	maxConcepts := fs.Int("max-concepts", 120, "max antal koncept per bok")
+	maxConcepts := fs.Int("max-concepts", 60, "max antal koncept per bok")
 	limit := fs.Int("limit", 0, "max antal böcker per körning (0 = alla)")
 	maxSize := fs.Int("max-file-size", 150, "max filstorlek i MB (0 = ingen gräns)")
 	refresh := fs.Bool("refresh", false, "importera om redan importerade böcker")

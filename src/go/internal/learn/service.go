@@ -93,6 +93,63 @@ func ImportBook(path string, repo store.Repository, maxConcepts int) (*ImportRes
 	}, nil
 }
 
+// ReextractBook bygger om bokens koncept och graf från de kapitel som
+// redan finns i databasen. Det används när extraktionen förbättrats och
+// böckerna inte ska behöva laddas ner igen.
+func ReextractBook(bookID int64, repo store.Repository, maxConcepts int) (int, error) {
+	chapters, err := repo.Chapters(bookID)
+	if err != nil {
+		return 0, err
+	}
+	if len(chapters) == 0 {
+		return 0, nil
+	}
+	episodes := make([]model.Episode, 0, len(chapters))
+	for _, chapter := range chapters {
+		episodes = append(episodes, model.Episode{
+			Index: chapter.Index,
+			Title: chapter.Title,
+			Text:  chapter.Text,
+		})
+	}
+	extractor := knowledge.NewConceptExtractor(maxConcepts)
+	concepts := extractor.Extract(episodes, bookID)
+	for i := range concepts {
+		concepts[i].ChapterID = chapterFor(concepts[i], chapters).ID
+	}
+	// Koncepten måste sparas först så att grafen kan använda deras
+	// databas-id:n.
+	if err := repo.ReplaceConcepts(bookID, concepts, nil); err != nil {
+		return 0, err
+	}
+	graph := knowledge.NewGraph()
+	graph.BuildFromContexts(concepts, extractor.Contexts(), bookID)
+	for _, edge := range graph.Edges() {
+		if err := repo.AddEdge(edge); err != nil {
+			return 0, err
+		}
+	}
+	return len(concepts), nil
+}
+
+// ReextractAll bygger om alla böckers koncept. Antalet ombyggda böcker
+// och antalet misslyckade returneras.
+func ReextractAll(repo store.Repository, maxConcepts int) (int, int, error) {
+	books, err := repo.ListBooks()
+	if err != nil {
+		return 0, 0, err
+	}
+	done, failed := 0, 0
+	for _, book := range books {
+		if _, err := ReextractBook(book.ID, repo, maxConcepts); err != nil {
+			failed++
+			continue
+		}
+		done++
+	}
+	return done, failed, nil
+}
+
 // chapterFor väljer det kapitel där konceptet nämns oftast, med fallback
 // till ett proportionellt kapitel.
 func chapterFor(concept model.Concept, chapters []model.Chapter) model.Chapter {
